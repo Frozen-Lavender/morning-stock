@@ -6,9 +6,14 @@ on:
       force:
         type: boolean
         default: false
+      number:
+        type: number
+        required: true
     outputs:
       blocked:
         value: ${{ jobs.update.outputs.blocked }}
+      again:
+        value: ${{ jobs.update.outputs.again }}
 
 jobs:
   update:
@@ -16,6 +21,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       blocked: ${{ steps.probe.outputs.blocked }}
+      again: ${{ steps.probe.outputs.blocked == 'true' || steps.make.outputs.more == 'true' }}
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -59,9 +65,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .cache
-          key: longterm-${{ github.run_id }}-${{ github.run_attempt }}
+          key: longterm-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.number }}
           restore-keys: longterm-
       - name: 데이터 만들기
+        id: make
         if: steps.probe.outputs.blocked == 'false'
         run: python collector/update.py
         env:
@@ -76,7 +83,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .cache
-          key: longterm-${{ github.run_id }}-${{ github.run_attempt }}
+          key: longterm-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.number }}
       - name: 암호화된 데이터 저장
         if: steps.probe.outputs.blocked == 'false'
         run: |

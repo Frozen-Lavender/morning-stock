@@ -37,6 +37,7 @@ EVENT_WEIGHT = 0.08          # AI 사건 판단(-2~+2) 1점이 점수에 주는 
 CALM_SHARE = 67              # 주가 변동이 작은 쪽부터 몇 %까지 후보로 볼지
 MAX_DEBT_RATIO = 200         # 부채비율 상한(%)
 MIN_CAP, MIN_VALUE = 1e11, 1e9   # 시가총액 1,000억 원, 하루 평균 거래대금 10억 원
+SLOW_SECONDS = 15            # 회사 100곳 조회가 평균 이보다 느린 서버면 멈추고 다른 서버에서 이어받는다
 YEARS = 5                    # 과거 검증에 쓰는 기간
 BACKFILL_SECONDS = 10 * 60   # 한 번 실행할 때 과거 시세 수집에 쓰는 최대 시간
 FINANCE_SECONDS = 40 * 60    # 한 번 실행할 때 재무제표 수집에 쓰는 최대 시간
@@ -229,12 +230,17 @@ def update_financials(store, corps, today):
                 missing.append(key)
             elif age <= 200 and store["checked"].get(key, "") <= (today - timedelta(days=7)).isoformat():
                 recheck.append(key)
+    # 가장 최근 보고서와 연간 보고서만 있으면 종목을 고를 수 있으므로 먼저 받고, 나머지 분기는 나중에 받는다
+    missing.sort(key=lambda k: k != f"{today.year}-11014" and not k.endswith("11011"))
     for n, key in enumerate(missing + recheck):
         if time.monotonic() - start > FINANCE_SECONDS:
             return max(0, len(missing) - n)
         year, report = key.split("-")
-        rows = []
-        for c in chunks:
+        rows, began = [], time.monotonic()
+        for i, c in enumerate(chunks):
+            if i >= 3 and (time.monotonic() - began) / i > SLOW_SECONDS:
+                print(f"[재무제표] 이 서버는 DART와 너무 느려 멈춥니다(100곳에 {(time.monotonic() - began) / i:.0f}초)", flush=True)
+                return max(0, len(missing) - n)
             rows += dart_list("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=year, reprt_code=report)
         store["fin"][key], store["checked"][key] = parse_accounts(rows), today.isoformat()
         print(f"[재무제표] {key} {len(store['fin'][key])}곳, {time.monotonic() - start:.0f}초", flush=True)
@@ -487,8 +493,7 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
     corps = corp_codes()
     try:
         # 한 번이라도 후보가 될 만큼 컸던 회사만 받는다
-        with np.errstate(invalid="ignore"):
-            big = (m.cap >= MIN_CAP).any(axis=0)
+        big = np.any([m.liquid(t) for t in range(len(m.days) - 1, 0, -20)], axis=0)
         wanted = sorted({corps[c] for c, b in zip(m.names, big) if b and c in corps})
         print(f"[재무제표] 대상 {len(wanted)}곳", flush=True)
         reports_left = update_financials(store, wanted, today)
@@ -522,13 +527,13 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
                     "fin": {"period": f["period"], "debt": round(f["debt"]), "op": eok(f["op"]),
                             "opCum": eok(f["opCum"]), "opPrev": eok(f["opPrev"])}}
     warning, opinion = None, {}
-    for attempt in range(2):
+    for attempt in range(2 if cands else 0):
         try:
             opinion = judge(list(cands.values()), issue_log, news, today, ask_ai)
             break
         except (requests.RequestException, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as e:
             print(f"[기간별 AI] {attempt + 1}번째 시도 실패: {e}")
-    else:
+    if cands and not opinion:
         warning = "공시와 뉴스 판단에 실패해 주가 흐름과 재무만으로 골랐습니다."
 
     horizons = []

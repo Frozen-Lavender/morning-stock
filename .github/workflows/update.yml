@@ -27,47 +27,53 @@ concurrency:
   cancel-in-progress: false
 
 # GitHub가 배정하는 서버 중 일부는 공공데이터포털에 접속하지 못한다.
-# 작업마다 새 서버가 배정되므로, 막히면 다음 작업에서 다시 시도한다.
+# 작업마다 새 서버가 배정되므로, 막히거나 받을 자료가 남으면 다음 작업에서 이어서 한다.
 jobs:
   try1:
     uses: ./.github/workflows/attempt.yml
     with:
       force: ${{ inputs.force || false }}
+      number: 1
     secrets: inherit
   try2:
     needs: try1
-    if: needs.try1.outputs.blocked == 'true'
+    if: needs.try1.outputs.again == 'true'
     uses: ./.github/workflows/attempt.yml
     with:
-      force: ${{ inputs.force || false }}
+      force: ${{ false }}
+      number: 2
     secrets: inherit
   try3:
     needs: try2
-    if: needs.try2.outputs.blocked == 'true'
+    if: needs.try2.outputs.again == 'true'
     uses: ./.github/workflows/attempt.yml
     with:
-      force: ${{ inputs.force || false }}
+      force: ${{ false }}
+      number: 3
     secrets: inherit
   try4:
     needs: try3
-    if: needs.try3.outputs.blocked == 'true'
+    if: needs.try3.outputs.again == 'true'
     uses: ./.github/workflows/attempt.yml
     with:
-      force: ${{ inputs.force || false }}
+      force: ${{ false }}
+      number: 4
     secrets: inherit
   try5:
     needs: try4
-    if: needs.try4.outputs.blocked == 'true'
+    if: needs.try4.outputs.again == 'true'
     uses: ./.github/workflows/attempt.yml
     with:
-      force: ${{ inputs.force || false }}
+      force: ${{ false }}
+      number: 5
     secrets: inherit
   try6:
     needs: try5
-    if: needs.try5.outputs.blocked == 'true'
+    if: needs.try5.outputs.again == 'true'
     uses: ./.github/workflows/attempt.yml
     with:
-      force: ${{ inputs.force || false }}
+      force: ${{ false }}
+      number: 6
     secrets: inherit
   blocked:
     needs: try6

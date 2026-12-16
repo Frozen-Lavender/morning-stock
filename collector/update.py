@@ -542,6 +542,9 @@ def main():
     for x in data["longterm"].get("horizons") or []:
         print(f"[기간별 예상] {x['key']} {len(x['picks'])}개, 과거 검증 {(x['test'] or {}).get('n', 0)}회")
     print(f"[오늘 예상] 상승 {len(data['forecast']['up'])}, 하락 {len(data['forecast']['down'])}, 뉴스 {len(data['issues'])}, 업종 {len(data['wide']['industries'])}, 안내 {data['notes']}")
+    if now.hour >= 13 and data["longterm"].get("collecting") and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write("more=true\n")          # 새 서버에서 이어받게 한다
     print(f"완료: {data['target']} 예상, 시세 기준 {data['base']}, 경고 {len(data['warnings'])}건")
 
 

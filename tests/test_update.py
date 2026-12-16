@@ -373,6 +373,14 @@ class Tests(unittest.TestCase):
         with mock.patch.object(lt, "dart_list", side_effect=AssertionError("방금 받은 것을 다시 받으면 안 된다")):
             lt.update_financials(store, corps, TODAY)
 
+    def test_slow_server_stops_early(self):
+        clock = iter(range(0, 100000, 100))
+        corps, store = [f"{i:08d}" for i in range(1000)], lt.empty_store()
+        calls = mock.Mock(return_value=[])
+        with mock.patch.object(lt, "dart_list", calls), mock.patch.object(lt.time, "monotonic", lambda: next(clock)):
+            self.assertGreater(lt.update_financials(store, corps, TODAY), 20)
+        self.assertEqual((calls.call_count, store["fin"]), (3, {}))
+
     def test_feed_and_crypto(self):
         xml = """<?xml version="1.0"?><rss><channel>
         <item><title><![CDATA[새 <b>기사</b> &amp; 소식]]></title><link>https://a.kr/1</link><pubDate>Wed, 16 Dec 2026 07:00:00 +0900</pubDate></item>
