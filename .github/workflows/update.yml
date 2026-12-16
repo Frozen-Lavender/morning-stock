@@ -1,0 +1,67 @@
+name: 데이터 갱신
+
+on:
+  schedule:
+    # UTC 기준. 한국시간 월~금
+    - cron: "37 22 * * 0-4"   # 07:37 뉴스와 오늘 예상
+    - cron: "11 23 * * 0-4"   # 08:11 예비
+    - cron: "37 4 * * 1-5"    # 13:37 전일 시세, 변동폭, 기간별 예상
+    - cron: "41 5 * * 1-5"    # 14:41 예비
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 이미 최신이거나 주말이어도 다시 만들기
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 과거 시세 보관함 (비밀번호로 암호화됨)
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: longterm-${{ github.run_id }}
+          restore-keys: longterm-
+      - name: 데이터 만들기
+        run: python collector/update.py
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+          FORCE: ${{ inputs.force }}
+      - name: 암호화된 데이터 저장
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data.enc.json
+          git diff --cached --quiet || (git commit -m "데이터 갱신" && git push)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deploy
+        uses: actions/deploy-pages@v4
