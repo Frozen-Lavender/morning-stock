@@ -38,7 +38,8 @@ CALM_SHARE = 67              # 주가 변동이 작은 쪽부터 몇 %까지 후
 MAX_DEBT_RATIO = 200         # 부채비율 상한(%)
 MIN_CAP, MIN_VALUE = 1e11, 1e9   # 시가총액 1,000억 원, 하루 평균 거래대금 10억 원
 YEARS = 5                    # 과거 검증에 쓰는 기간
-BACKFILL_SECONDS = 15 * 60   # 한 번 실행할 때 과거 시세 수집에 쓰는 최대 시간
+BACKFILL_SECONDS = 10 * 60   # 한 번 실행할 때 과거 시세 수집에 쓰는 최대 시간
+FINANCE_SECONDS = 12 * 60    # 한 번 실행할 때 재무제표 수집에 쓰는 최대 시간
 # ---------------------------------------------------------------------------
 
 CACHE = Path(__file__).resolve().parent.parent / ".cache" / "longterm.bin"
@@ -109,6 +110,8 @@ def backfill(store, days, today, stocks_on):
         d -= timedelta(days=1)
     with ThreadPoolExecutor(4) as pool:
         for i in range(0, len(todo), 20):
+            if i % 100 == 0:
+                print(f"[과거 시세] {len(todo)}일 중 {i}일 받음, {time.monotonic() - start:.0f}초", flush=True)
             if time.monotonic() - start > BACKFILL_SECONDS:
                 return len(todo) - i
             chunk = todo[i:i + 20]
@@ -207,17 +210,22 @@ def parse_accounts(rows):
 
 
 def update_financials(store, corps, today):
-    chunks = [corps[i:i + 100] for i in range(0, len(corps), 100)]
-    for year in range(today.year - YEARS - 1, today.year + 1):
-        for report, (end, _) in REPORTS.items():
+    """최근 보고서부터 받는다. 시간이 다 되면 멈추고 남은 보고서 수를 돌려준다."""
+    chunks, start, left = [corps[i:i + 100] for i in range(0, len(corps), 100)], time.monotonic(), 0
+    for year in range(today.year, today.year - YEARS - 2, -1):
+        for report, (end, _) in sorted(REPORTS.items(), key=lambda x: x[1][0], reverse=True):
             age = (today - date.fromisoformat(f"{year}-{end}")).days
             key = f"{year}-{report}"
             if age < 15 or (key in store["fin"] and age > 200):   # 최근 보고서만 매번 새로 확인
                 continue
-            rows = []
-            for c in chunks:
-                rows += dart_list("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=year, reprt_code=report)
-            store["fin"][key] = parse_accounts(rows)
+            if time.monotonic() - start > FINANCE_SECONDS:
+                left += key not in store["fin"]
+                continue
+            fetch = lambda c: dart_list("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=year, reprt_code=report)
+            with ThreadPoolExecutor(3) as pool:
+                store["fin"][key] = parse_accounts([r for rows in pool.map(fetch, chunks) for r in rows])
+            print(f"[재무제표] {key} {len(store['fin'][key])}곳, {time.monotonic() - start:.0f}초", flush=True)
+    return left
 
 
 class Financials:
@@ -464,8 +472,10 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
     if len(m.days) < 260:
         return {**previous, "status": f"과거 시세를 모으는 중입니다. 앞으로 {left}일치를 더 받아야 합니다."}
     corps = corp_codes()
-    update_financials(store, sorted({corps[c] for c in m.names if c in corps}), today)
-    save_store(store, password, derive)
+    try:
+        reports_left = update_financials(store, sorted({corps[c] for c in m.names if c in corps}), today)
+    finally:
+        save_store(store, password, derive)
     fins = Financials(store["fin"])
 
     tests, weights, info = backtest(m, fins)
@@ -523,7 +533,7 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
     # 오늘 종가에 살 수 있는 시점에 낸 예상만 기록한다
     if record and (not records or (date.fromisoformat(base) - date.fromisoformat(records[-1]["base"])).days >= 7):
         records.append({"base": base, "picks": {x["key"]: [p["code"] for p in x["picks"]] for x in horizons}, "results": {}})
-    if left:
-        warning = f"과거 시세를 아직 모으는 중이라 검증 기간이 짧습니다. {left}일치가 남았습니다."
+    if left or reports_left:
+        warning = f"과거 자료를 아직 모으는 중이라 검증 기간이 짧습니다. 시세 {left}일치와 재무 보고서 {reports_left}회분이 남았습니다."
     return {"status": None, "warning": warning, "base": base, "passed": int(ok.sum()),
             "horizons": horizons, "records": records[-110:]}

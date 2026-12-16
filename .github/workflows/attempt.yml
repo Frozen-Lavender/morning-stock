@@ -56,10 +56,10 @@ jobs:
         if: steps.probe.outputs.blocked == 'false'
       - name: 과거 시세 보관함 (비밀번호로 암호화됨)
         if: steps.probe.outputs.blocked == 'false'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .cache
-          key: longterm-${{ github.run_id }}
+          key: longterm-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: longterm-
       - name: 데이터 만들기
         if: steps.probe.outputs.blocked == 'false'
@@ -71,6 +71,12 @@ jobs:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
           FORCE: ${{ inputs.force }}
+      - name: 과거 시세 보관함 저장 (중간에 실패해도 저장)
+        if: always() && steps.probe.outputs.blocked == 'false' && hashFiles('.cache/longterm.bin') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .cache
+          key: longterm-${{ github.run_id }}-${{ github.run_attempt }}
       - name: 암호화된 데이터 저장
         if: steps.probe.outputs.blocked == 'false'
         run: |
