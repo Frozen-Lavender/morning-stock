@@ -39,7 +39,7 @@ MAX_DEBT_RATIO = 200         # 부채비율 상한(%)
 MIN_CAP, MIN_VALUE = 1e11, 1e9   # 시가총액 1,000억 원, 하루 평균 거래대금 10억 원
 YEARS = 5                    # 과거 검증에 쓰는 기간
 BACKFILL_SECONDS = 10 * 60   # 한 번 실행할 때 과거 시세 수집에 쓰는 최대 시간
-FINANCE_SECONDS = 12 * 60    # 한 번 실행할 때 재무제표 수집에 쓰는 최대 시간
+FINANCE_SECONDS = 40 * 60    # 한 번 실행할 때 재무제표 수집에 쓰는 최대 시간
 # ---------------------------------------------------------------------------
 
 CACHE = Path(__file__).resolve().parent.parent / ".cache" / "longterm.bin"
@@ -55,7 +55,7 @@ ACCOUNTS = {"자산총계": "assets", "부채총계": "debt", "자본총계": "e
 
 # ---- 보관함 (시세와 재무제표를 비밀번호로 암호화해 저장) --------------------------
 def empty_store():
-    return {"px": {}, "holidays": set(), "fin": {}}
+    return {"px": {}, "holidays": set(), "fin": {}, "checked": {}}
 
 
 def load_store(password, derive):
@@ -73,13 +73,14 @@ def load_store(password, derive):
         s = slice(pos, pos + n)
         px[day] = (codes[s], nums[s])
         pos += n
-    return {"px": px, "holidays": set(meta["holidays"]), "fin": meta["fin"]}
+    return {"px": px, "holidays": set(meta["holidays"]), "fin": meta["fin"],
+            "checked": meta.get("checked", {})}
 
 
 def save_store(store, password, derive):
     days = sorted(store["px"])
     meta = {"days": days, "counts": [len(store["px"][d][0]) for d in days],
-            "holidays": sorted(store["holidays"]), "fin": store["fin"]}
+            "holidays": sorted(store["holidays"]), "fin": store["fin"], "checked": store["checked"]}
     buf = io.BytesIO()
     np.savez_compressed(buf, codes=np.concatenate([store["px"][d][0] for d in days]),
                         nums=np.concatenate([store["px"][d][1] for d in days]),
@@ -150,10 +151,13 @@ class Market:
 
 
 # ---- DART ------------------------------------------------------------------
+HTTP = requests.Session()
+
+
 def dart(path, **params):
     for attempt in range(3):
         try:
-            r = requests.get(DART + path, timeout=60,
+            r = HTTP.get(DART + path, timeout=60,
                              params={"crtfc_key": os.environ["DART_API_KEY"].strip(), **params})
             r.raise_for_status()
             return r
@@ -210,22 +214,31 @@ def parse_accounts(rows):
 
 
 def update_financials(store, corps, today):
-    """최근 보고서부터 받는다. 시간이 다 되면 멈추고 남은 보고서 수를 돌려준다."""
-    chunks, start, left = [corps[i:i + 100] for i in range(0, len(corps), 100)], time.monotonic(), 0
+    """없는 보고서를 최근 것부터 받고, 최근 두 번의 보고서는 일주일에 한 번 다시 확인한다.
+
+    DART는 동시에 여러 번 부르면 오히려 느려져 하나씩 받는다. 시간이 다 되면 멈추고 남은 보고서 수를 돌려준다.
+    """
+    chunks, start = [corps[i:i + 100] for i in range(0, len(corps), 100)], time.monotonic()
+    missing, recheck = [], []
     for year in range(today.year, today.year - YEARS - 2, -1):
         for report, (end, _) in sorted(REPORTS.items(), key=lambda x: x[1][0], reverse=True):
-            age = (today - date.fromisoformat(f"{year}-{end}")).days
-            key = f"{year}-{report}"
-            if age < 15 or (key in store["fin"] and age > 200):   # 최근 보고서만 매번 새로 확인
+            age, key = (today - date.fromisoformat(f"{year}-{end}")).days, f"{year}-{report}"
+            if age < 15:
                 continue
-            if time.monotonic() - start > FINANCE_SECONDS:
-                left += key not in store["fin"]
-                continue
-            fetch = lambda c: dart_list("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=year, reprt_code=report)
-            with ThreadPoolExecutor(3) as pool:
-                store["fin"][key] = parse_accounts([r for rows in pool.map(fetch, chunks) for r in rows])
-            print(f"[재무제표] {key} {len(store['fin'][key])}곳, {time.monotonic() - start:.0f}초", flush=True)
-    return left
+            if key not in store["fin"]:
+                missing.append(key)
+            elif age <= 200 and store["checked"].get(key, "") <= (today - timedelta(days=7)).isoformat():
+                recheck.append(key)
+    for n, key in enumerate(missing + recheck):
+        if time.monotonic() - start > FINANCE_SECONDS:
+            return max(0, len(missing) - n)
+        year, report = key.split("-")
+        rows = []
+        for c in chunks:
+            rows += dart_list("fnlttMultiAcnt.json", corp_code=",".join(c), bsns_year=year, reprt_code=report)
+        store["fin"][key], store["checked"][key] = parse_accounts(rows), today.isoformat()
+        print(f"[재무제표] {key} {len(store['fin'][key])}곳, {time.monotonic() - start:.0f}초", flush=True)
+    return 0
 
 
 class Financials:
@@ -473,7 +486,12 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
         return {**previous, "status": f"과거 시세를 모으는 중입니다. 앞으로 {left}일치를 더 받아야 합니다."}
     corps = corp_codes()
     try:
-        reports_left = update_financials(store, sorted({corps[c] for c in m.names if c in corps}), today)
+        # 한 번이라도 후보가 될 만큼 컸던 회사만 받는다
+        with np.errstate(invalid="ignore"):
+            big = (m.cap >= MIN_CAP).any(axis=0)
+        wanted = sorted({corps[c] for c, b in zip(m.names, big) if b and c in corps})
+        print(f"[재무제표] 대상 {len(wanted)}곳", flush=True)
+        reports_left = update_financials(store, wanted, today)
     finally:
         save_store(store, password, derive)
     fins = Financials(store["fin"])
@@ -535,5 +553,5 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
         records.append({"base": base, "picks": {x["key"]: [p["code"] for p in x["picks"]] for x in horizons}, "results": {}})
     if left or reports_left:
         warning = f"과거 자료를 아직 모으는 중이라 검증 기간이 짧습니다. 시세 {left}일치와 재무 보고서 {reports_left}회분이 남았습니다."
-    return {"status": None, "warning": warning, "base": base, "passed": int(ok.sum()),
+    return {"status": None, "warning": warning, "collecting": bool(left or reports_left), "base": base, "passed": int(ok.sum()),
             "horizons": horizons, "records": records[-110:]}

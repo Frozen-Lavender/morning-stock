@@ -362,6 +362,17 @@ class Tests(unittest.TestCase):
             moved += np.abs(l.weights("m1", 21, 200, 10) - lt.WEIGHTS["m1"]).max() > 0.05
         self.assertLess(moved, 12)
 
+    def test_financials_resume_after_time_limit(self):
+        corps, store = ["00000001"], {**lt.empty_store()}
+        with mock.patch.object(lt, "dart_list", fake_dart), mock.patch.object(lt, "FINANCE_SECONDS", -1):
+            left = lt.update_financials(store, corps, TODAY)
+        self.assertGreater(left, 20)
+        with mock.patch.object(lt, "dart_list", fake_dart):
+            self.assertEqual(lt.update_financials(store, corps, TODAY), 0)
+        self.assertEqual(len(store["fin"]), left)
+        with mock.patch.object(lt, "dart_list", side_effect=AssertionError("방금 받은 것을 다시 받으면 안 된다")):
+            lt.update_financials(store, corps, TODAY)
+
     def test_feed_and_crypto(self):
         xml = """<?xml version="1.0"?><rss><channel>
         <item><title><![CDATA[새 <b>기사</b> &amp; 소식]]></title><link>https://a.kr/1</link><pubDate>Wed, 16 Dec 2026 07:00:00 +0900</pubDate></item>

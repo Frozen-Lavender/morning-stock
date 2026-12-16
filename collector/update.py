@@ -510,8 +510,9 @@ def up_to_date(previous, now):
         return False
     if now.hour < 13:
         return bool(previous["issues"])
+    long = previous.get("longterm") or {}
     return (previous["base"] == previous_weekday(now.date()).isoformat()
-            and (previous.get("longterm") or {}).get("base") == previous["base"])
+            and long.get("base") == previous["base"] and not long.get("collecting", True))
 
 
 def main():
@@ -538,6 +539,9 @@ def main():
         return
     data = build(now, previous, force)
     OUT.write_text(json.dumps(encrypt(data, password)))
+    for x in data["longterm"].get("horizons") or []:
+        print(f"[기간별 예상] {x['key']} {len(x['picks'])}개, 과거 검증 {(x['test'] or {}).get('n', 0)}회")
+    print(f"[오늘 예상] 상승 {len(data['forecast']['up'])}, 하락 {len(data['forecast']['down'])}, 뉴스 {len(data['issues'])}, 업종 {len(data['wide']['industries'])}, 안내 {data['notes']}")
     print(f"완료: {data['target']} 예상, 시세 기준 {data['base']}, 경고 {len(data['warnings'])}건")
 
 

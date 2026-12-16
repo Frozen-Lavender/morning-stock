@@ -13,7 +13,7 @@ on:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     outputs:
       blocked: ${{ steps.probe.outputs.blocked }}
     environment:
@@ -83,7 +83,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/data.enc.json
-          git diff --cached --quiet || (git commit -m "데이터 갱신" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "데이터 갱신"
+          # 실행하는 동안 코드가 바뀌었어도 저장할 수 있게 한다
+          for i in 1 2 3; do
+            git push && exit 0
+            git pull --rebase origin "$GITHUB_REF_NAME"
+          done
+          exit 1
       - uses: actions/configure-pages@v5
         if: steps.probe.outputs.blocked == 'false'
       - uses: actions/upload-pages-artifact@v3
