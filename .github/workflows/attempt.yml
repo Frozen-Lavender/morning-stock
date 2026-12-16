@@ -24,17 +24,24 @@ jobs:
         id: probe
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import socket, sys, time
-          def reachable(host):
+          import sys, time, urllib.error, urllib.request
+          def reachable(url):
+              # 키 없이 불러 본다. 오류 답이라도 돌아오면 접속은 되는 것이다
               for _ in range(2):
                   try:
-                      socket.create_connection((host, 443), 10).close()
+                      req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; personal-stock-page)"})
+                      with urllib.request.urlopen(req, timeout=15) as r:
+                          print(url, r.status, file=sys.stderr)
                       return True
-                  except OSError as e:
-                      print(f"{host}: {type(e).__name__}", file=sys.stderr)
+                  except urllib.error.HTTPError as e:
+                      print(url, e.code, file=sys.stderr)
+                      return True
+                  except Exception as e:
+                      print(url, repr(e), file=sys.stderr)
                       time.sleep(2)
               return False
-          ok = all([reachable("apis.data.go.kr"), reachable("opendart.fss.or.kr")])
+          ok = all([reachable("https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"),
+                    reachable("https://opendart.fss.or.kr/api/list.json")])
           print("blocked=" + ("false" if ok else "true"))
           PY
       - uses: actions/checkout@v4

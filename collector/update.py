@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import requests
 from cryptography.exceptions import InvalidTag
@@ -85,20 +85,33 @@ INDUSTRY_BY_KEY = {squash(n): n for n in INDUSTRIES}
 
 
 # ---- 시세 (공공데이터포털) -----------------------------------------------------
+HTTP = requests.Session()       # 연결을 재사용해 정부 서버에 주는 부담을 줄인다
+HTTP.headers["User-Agent"] = "Mozilla/5.0 (compatible; personal-stock-page)"
+
+
+def explain(error, secret):
+    """가장 안쪽 원인을 인증키를 지운 채 한 줄로."""
+    while error.__cause__ or error.__context__:
+        error = error.__cause__ or error.__context__
+    text = f"{type(error).__name__}: {error}"
+    for s in (secret, quote(secret, safe=""), quote(secret)):
+        text = text.replace(s, "***")
+    return re.sub(r"serviceKey=[^&\s]+", "serviceKey=***", text)[:200]
+
+
 def fsc_rows(path, day):
     """하루치 전체 자료. 휴장일이거나 아직 올라오지 않았으면 빈 목록."""
     key = unquote(os.environ["DATA_GO_KR_KEY"].strip())      # 인코딩된 키를 넣어도 되도록
     rows, page = [], 1
     while True:
         body = None
-        for attempt in range(3):
+        for attempt in range(5):
             try:
-                r = requests.get(FSC + path, timeout=60, params={
+                r = HTTP.get(FSC + path, timeout=60, params={
                     "serviceKey": key, "resultType": "json", "numOfRows": 5000, "pageNo": page,
                     "basDt": day.strftime("%Y%m%d")})
             except requests.RequestException as e:
-                # 오류 문구에 인증키가 든 주소가 섞일 수 있어 종류만 남긴다
-                problem = type(e).__name__
+                problem = explain(e, key)
             else:
                 if r.status_code in (401, 403) or re.search(r"SERVICE_?KEY|ACCESS_?DENIED|NOT_REGISTERED", r.text[:2000]):
                     raise SetupError(f"공공데이터포털이 요청을 거절했습니다({path}). 인증키와 '활용신청' 여부를 확인하세요. "
@@ -107,7 +120,8 @@ def fsc_rows(path, day):
                     body = r.json()["response"]["body"]
                     break
                 except (ValueError, KeyError, TypeError):
-                    problem = f"HTTP {r.status_code}"
+                    problem = f"HTTP {r.status_code} {r.text[:120]!r}".replace(key, "***")
+            print(f"[시세] {day} {attempt + 1}번째 실패: {problem}", flush=True)
             time.sleep(3 * (attempt + 1))
         if body is None:
             raise RuntimeError(f"공공데이터포털 응답 오류({path}, {problem})")

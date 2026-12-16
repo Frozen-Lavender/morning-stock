@@ -250,13 +250,13 @@ class Tests(unittest.TestCase):
             r.json.return_value = {"response": {"body": {"totalCount": 3, "items": {"item": [{"n": 1}, {"n": 2}] if len(pages) == 1 else [{"n": 3}]}}}}
             return r
         with mock.patch.dict(os.environ, {"DATA_GO_KR_KEY": "a%2Bb%2Fc%3D%3D"}), mock.patch.object(u.time, "sleep"):
-            with mock.patch.object(u.requests, "get", get):
+            with mock.patch.object(u.HTTP, "get", get):
                 self.assertEqual(len(u.fsc_rows("x", TODAY)), 3)
             bad = mock.Mock(status_code=200, text="<returnAuthMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</returnAuthMsg>")
-            with mock.patch.object(u.requests, "get", return_value=bad), self.assertRaises(u.SetupError):
+            with mock.patch.object(u.HTTP, "get", return_value=bad), self.assertRaises(u.SetupError):
                 u.fsc_rows("x", TODAY)
             boom = u.requests.ConnectionError("https://x/?serviceKey=a+b/c==")
-            with mock.patch.object(u.requests, "get", side_effect=boom), self.assertRaises(RuntimeError) as e:
+            with mock.patch.object(u.HTTP, "get", side_effect=boom), self.assertRaises(RuntimeError) as e:
                 u.fsc_rows("x", TODAY)
             self.assertNotIn("a+b", str(e.exception))
 
