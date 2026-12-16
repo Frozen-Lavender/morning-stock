@@ -90,11 +90,12 @@ footer p+p{margin-top:6px}
 .periods button{min-height:44px;padding:8px 16px;border:1px solid var(--mute);border-radius:6px;background:none;font-weight:600;cursor:pointer}
 .periods button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .test{background:var(--soft);border-radius:6px;padding:14px 16px;max-width:46em}
+.weak{background:var(--note);color:var(--note-ink)}.weak .mute{color:inherit}
 .long{padding:22px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:8px 40px}
 .long .pick-top{grid-column:1/-1}
 .long dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;margin:0;font-size:15px;align-content:start}
 .long dt{color:var(--mute)}.long dd{margin:0}
-.est{margin:2px 0 14px}.est .track{margin:8px 0 2px}.est .track i{background:var(--mute)}.est .track b{background:var(--ink)}
+.expect{font-size:18px;font-weight:600;margin-bottom:6px}.expect b{font-size:24px}.est{margin:2px 0 14px}.est .track{margin:8px 0 2px}.est .track i{background:var(--mute)}.est .track b{background:var(--ink)}
 .ends{display:flex;justify-content:space-between;font-size:13px;color:var(--mute)}
 @media (max-width:760px){.long{grid-template-columns:1fr}.tabs button{font-size:15px}.two{grid-template-columns:1fr;gap:44px}.tabs button{flex:1;padding:10px 4px}.row,.axis{grid-template-columns:112px minmax(0,1fr) 62px;gap:10px}header h1{font-size:26px}}
 </style>
@@ -228,13 +229,14 @@ function longItem(x, scale) {
     h("div", {class: "pick-top"}, h("div", {class: "pick-name"}, x.name, h("span", {}, `${x.market} ${x.code}`)),
       h("div", {class: "pick-price"}, won(x.close) + " ", h("span", {class: tone(x.fluc)}, sign(x.fluc) + "%"))),
     h("div", {},
+      x.pred != null && h("p", {class: "expect"}, "예상 수익률 ", h("b", {class: tone(x.pred)}, sign(x.pred, 1) + "%")),
       e && h("div", {class: "est"}, h("p", {}, "비슷한 종목들의 과거 수익은 중간값 ", h("b", {class: tone(e.mid)}, sign(e.mid, 1) + "%"), `, 손실이 난 비율은 ${e.loss}%였습니다.`),
         h("div", {class: "track", role: "img", "aria-label": `절반이 ${sign(e.lo, 1)}%에서 ${sign(e.hi, 1)}% 사이`},
           h("i", {style: `left:${pos(e.lo)}%;width:${pos(e.hi) - pos(e.lo)}%`}), h("b", {style: `left:${pos(e.mid)}%`})),
         h("div", {class: "ends"}, h("span", {}, `−${scale}%`), h("span", {}, `절반이 ${sign(e.lo, 1)}% ~ ${sign(e.hi, 1)}%`), h("span", {}, `+${scale}%`))),
       x.reason && h("p", {}, x.reason), x.risk && h("p", {class: "mute"}, "주의할 점: " + x.risk)),
     h("div", {}, h("dl", {},
-      h("dt", {}, "종합 점수"), h("dd", {}, `${sign(x.score, 0)}점` + (x.event ? ` (공시·뉴스 판단 ${sign(x.event, 0)} 반영)` : "")),
+      x.event !== 0 && h("dt", {}, "공시·뉴스"), x.event !== 0 && h("dd", {}, x.event > 0 ? "좋게 판단해 예상을 조금 올림" : "나쁘게 판단해 예상을 조금 내림"),
       h("dt", {}, "주가 흐름"), h("dd", {}, `1개월 ${sign(x.ret.m1, 0)}%, 6개월 ${sign(x.ret.m6, 0)}%, 1년 ${sign(x.ret.y1, 0)}%`),
       h("dt", {}, "흔들림"), h("dd", {}, `1년 중 고점 대비 최대 ${sign(x.drop, 0)}%, 연 변동성 ${x.vol}%`),
       h("dt", {}, "부채비율"), h("dd", {}, f.debt + "%"),
@@ -255,20 +257,21 @@ function longTab(d) {
     const avg = k => done.reduce((s, r) => s + r[k], 0) / done.length;
     body.replaceChildren(...[
       h("h2", {}, z.key === "w1" ? "1주일 이내에 판다면" : `${name} 뒤에 판다면`),
-      t ? h("div", {class: "test", style: "margin-top:12px"},
-          h("p", {}, h("b", {}, t.top > t.market && t.beat > 50 ? "과거에는 이 방법이 시장 평균보다 나았습니다." : "과거에는 이 방법이 시장 평균보다 뚜렷하게 낫지 않았습니다.")),
+      t ? h("div", {class: t.top > t.market && t.beat > 50 ? "test" : "test weak", style: "margin-top:12px"},
+          h("p", {}, h("b", {}, t.top > t.market && t.beat > 50 ? "과거에는 이 방법이 시장 평균보다 나았습니다." : "주의: 과거에는 이 방법이 시장 평균보다 뚜렷하게 낫지 않았습니다.")),
           h("p", {}, `같은 방법으로 5개씩 골랐다면 평균 ${sign(t.top, 1)}%, 같은 기간 시장 평균은 ${sign(t.market, 1)}%였습니다. 시장보다 나았던 경우는 ${t.beat}%, 손실이 난 경우는 ${t.loss}%입니다.`),
+          t.pred != null && h("p", {}, `그때마다 계산한 예상 수익률은 평균 ${sign(t.pred, 1)}%, 실제는 ${sign(t.real, 1)}%였습니다.`),
           h("p", {class: "small mute"}, `${t.from}부터 ${t.to}까지 ${t.n}번 골라 본 결과이며, 기간이 서로 겹칩니다. 공시·뉴스 판단은 과거 검증에 들어 있지 않습니다.`))
         : h("p", {class: "lead"}, "과거 검증에 필요한 자료가 아직 부족합니다."),
       z.picks.length ? h("ol", {}, z.picks.map(x => longItem(x, scale))) : h("p", {}, "안전 기준을 통과한 종목이 없습니다."),
-      z.weights && h("p", {class: "lead", style: "margin-top:16px"}, "지금 쓰는 비중: " + ["낙폭 되돌림", "주가 흐름", "수익성과 성장", "이익 대비 가격", "안정성"].map((n, i) => `${n} ${z.weights[i]}%`).join(", ") + (z.learn.learned ? `. 과거 결과를 보고 고친 비중입니다. 고치지 않았다면 과거 평균은 ${sign(z.learn.start, 1)}%였습니다.` : ". 아직 우연이 아니라고 볼 만큼 나은 비중을 찾지 못해 처음 비중을 씁니다.")),
+      z.effects && h("p", {class: "lead", style: "margin-top:16px"}, `예상 수익률은 같은 기간 평균 수익(${sign(z.average, 1)}%)에 기준별 효과를 더한 값입니다. 각 기준이 가장 높은 종목의 효과: ` + ["최근 낙폭", "주가 흐름", "수익성과 성장", "이익 대비 싼 가격", "안정성"].map((n, i) => `${n} ${sign(z.effects[i], 1)}%p`).join(", ") + "."),
       h("p", {class: "lead"}, done.length
         ? `이 사이트가 실제로 낸 ${name} 예상 ${done.length}번의 평균 수익은 ${sign(avg("top"), 1)}%, 같은 기간 시장 평균은 ${sign(avg("market"), 1)}%입니다.`
         : `이 사이트가 실제로 낸 예상의 결과는 ${z.key === "w1" ? "1주일" : name}이 지나면 여기에 나옵니다.`)].filter(Boolean));
   };
   const buttons = lt.horizons.map((z, i) => h("button", {type: "button", onclick: () => pick(i)}, PERIODS[z.key]));
   pick(0);
-  return [h("p", {}, "흑자이고 빚 부담이 적으며, 주가가 심하게 흔들리지 않고 위험 공시가 없는 회사 중에서, 주가 흐름과 실적, 안정성, 주요 공시를 함께 보고 골랐습니다."),
+  return [h("p", {}, "그 기간 뒤에 팔았을 때 예상 수익률이 가장 높은 순서입니다. 적자이거나 빚이 많거나, 주가가 심하게 흔들리거나 위험 공시가 있는 회사는 뺐습니다."),
     lt.warning && h("p", {class: "note"}, lt.warning),
     !d.demo && lt.base !== d.base && h("p", {class: "note"}, `${day(lt.base)} 시세로 만든 자료입니다.`),
     h("div", {class: "periods", role: "group", "aria-label": "보유 기간"}, buttons), body,

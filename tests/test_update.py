@@ -269,6 +269,8 @@ class Tests(unittest.TestCase):
         for h in x["horizons"]:
             self.assertEqual(len(h["picks"]), 5)
             self.assertTrue(h["test"] and h["test"]["n"] >= 12)
+            preds = [p["pred"] for p in h["picks"]]
+            self.assertEqual(preds, sorted(preds, reverse=True) if None not in preds else preds)
             for p in h["picks"]:
                 i = int(p["code"][1:5])
                 self.assertNotIn(i % 10, (3, 7, 8))      # 횡령 공시, 적자, 부채비율 400%
@@ -343,24 +345,30 @@ class Tests(unittest.TestCase):
         m["log"] = [{"date": "x", "start": 2.0, "learned": 2.1, "used": 2.0, "zero": 2.0}] * 30
         self.assertEqual(learn.weights(m), learn.START)                                      # 나아지지 않았다
 
-    def test_long_weights_use_only_finished_cases(self):
-        l, ok = lt.Learner(), np.ones(50, bool)
-        g = np.random.default_rng(1).uniform(-1, 1, (5, 50))
-        for k in range(40):
-            l.add("m1", 100 + k, g, ok, g[3] + np.random.default_rng(k).normal(0, .3, 50))
-        self.assertTrue(np.allclose(l.weights("m1", 21, 99, 10), lt.WEIGHTS["m1"]))          # 아직 확정 전
-        w = l.weights("m1", 21, 200, 10)
-        self.assertGreater(w[3], lt.WEIGHTS["m1"][3])
-        self.assertAlmostEqual(w.sum(), 1)
+    @staticmethod
+    def teach(effects, dates=100, noise=.1, seed=5):
+        rng, l, ok = np.random.default_rng(seed), lt.Learner(), np.ones(300, bool)
+        for k in range(dates):
+            g = rng.uniform(-1, 1, (5, 300))
+            l.add("m1", 100 + k, g, ok, .01 + np.array(effects) @ g + rng.normal(0, noise, 300))
+        return l
 
-    def test_long_weights_ignore_noise(self):
-        rng, moved = np.random.default_rng(5), 0
-        for _ in range(40):
-            l, ok = lt.Learner(), np.ones(60, bool)
-            for k in range(100):
-                l.add("m1", k, rng.uniform(-1, 1, (5, 60)), ok, rng.normal(size=60))
-            moved += np.abs(l.weights("m1", 21, 200, 10) - lt.WEIGHTS["m1"]).max() > 0.05
-        self.assertLess(moved, 12)
+    def test_expected_return(self):
+        true = [.0, .03, .0, .02, .0]
+        l = self.teach(true)
+        self.assertIsNone(l.fit("m1", 21, 99, 10))                       # 아직 확정된 결과가 없다
+        average, effect, _ = l.fit("m1", 21, 300, 10)
+        self.assertAlmostEqual(average, .01, delta=.003)
+        self.assertLess(np.abs(effect - true).max(), .01)
+        g = np.random.default_rng(1).uniform(-1, 1, (5, 300))
+        order, pred = lt.choose((average, effect, effect), "learned", "m1", g)
+        self.assertEqual(order.argmax(), pred.argmax())                  # 예상 수익률이 높은 순서다
+
+    def test_expected_return_stays_near_average_on_noise(self):
+        for seed in range(10):
+            average, effect, plain = self.teach([0] * 5, seed=seed).fit("m1", 21, 300, 10)
+            self.assertLess(np.abs(effect).sum(), .01)
+            self.assertLess(np.abs(plain).sum(), .01)
 
     def test_financials_resume_after_time_limit(self):
         corps, store = ["00000001"], {**lt.empty_store()}

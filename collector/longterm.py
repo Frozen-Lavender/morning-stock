@@ -1,10 +1,11 @@
 """기간별(1주~1년) 예상.
 
 1. 안전 기준을 통과한 회사만 남긴다 (흑자, 부채비율, 자본잠식, 주가 변동, 위험 공시).
-2. 주가 흐름·수익성·가격 수준·안정성을 기간마다 다른 비중으로 합쳐 점수를 낸다.
-3. 같은 방법으로 과거에 골랐다면 어떤 수익이 났는지 계산해 예상 범위로 쓴다.
+2. 주가 흐름·수익성·가격 수준·안정성이 높았던 종목이 과거에 실제로 몇 % 벌었는지로 종목별 예상 수익률을 계산해,
+   높은 순서로 고른다.
+3. 같은 방법으로 과거에 골랐다면 어떤 수익이 났는지 계산해 함께 보여준다.
    이때 그 시점에 이미 공시돼 있던 재무제표만 쓴다.
-4. 최근 1년 공시와 뉴스를 AI가 읽고 점수를 조금 올리거나 내린다.
+4. 최근 1년 공시와 뉴스를 AI가 읽고 예상 수익률을 조금 올리거나 내린다.
 """
 import io
 import json
@@ -43,6 +44,7 @@ BACKFILL_SECONDS = 10 * 60   # 한 번 실행할 때 과거 시세 수집에 쓰
 FINANCE_SECONDS = 40 * 60    # 한 번 실행할 때 재무제표 수집에 쓰는 최대 시간
 # ---------------------------------------------------------------------------
 
+VERSION = 2      # 계산 방법을 바꾸면 올린다. 그러면 같은 날이어도 다시 만든다
 CACHE = Path(__file__).resolve().parent.parent / ".cache" / "longterm.bin"
 DART = "https://opendart.fss.or.kr/api/"
 REPORTS = {"11013": ("03-31", "1분기"), "11012": ("06-30", "반기"), "11014": ("09-30", "3분기"), "11011": ("12-31", "연간")}
@@ -322,36 +324,48 @@ def factors_at(m, fins, t):
 
 
 class Learner:
-    """각 기준이 실제 수익 순위를 얼마나 맞혔는지 보고 기간별 비중을 고친다.
+    """과거에 각 기준이 높았던 종목이 실제로 몇 % 벌었는지로 예상 수익률 계산식을 만든다.
 
-    기간이 다 지나 결과가 확정된 과거만 쓴다. 1년처럼 긴 기간은 겹치지 않는 사례가 적어 거의 바뀌지 않는다.
+    예상 수익률 = 그 기간 평균 수익 + 기준별 순위(-1~+1) × 기준별 효과(%)
+    결과가 확정된 과거만 쓰고, 겹치지 않는 사례가 적을수록 효과를 처음 비중 쪽으로, 크기는 0 쪽으로 줄인다.
     """
 
     def __init__(self):
-        self.seen = {h: [] for h, _ in HORIZONS}       # (결과가 확정되는 날, 기준별 적중 정도)
+        self.seen = {h: [] for h, _ in HORIZONS}
 
     def add(self, h, done, groups, ok, fwd):
-        y = rank(fwd, ok)[ok]
-        self.seen[h].append((done, [float((g[ok] * y).mean()) * 3 for g in groups]))   # 순위 상관
+        g, y = groups[:, ok], fwd[ok]
+        y = np.clip(y, *np.percentile(y, [1, 99]))          # 몇 종목의 폭등이 식을 좌우하지 않게
+        self.seen[h].append((done, g @ g.T / len(y), g @ (y - y.mean()) / len(y), y.mean()))
 
-    def weights(self, h, n, t, step):
-        start, known = np.array(WEIGHTS[h]), [s for done, s in self.seen[h] if done <= t]
-        cases = len(known) * min(1, step / n)      # 서로 겹치는 기간은 하나로 친다
-        if len(known) < 10 or cases < 3:
-            return start
-        known = np.array(known)
-        error = known.std(axis=0, ddof=1) / np.sqrt(cases)
-        hit = np.clip(known.mean(axis=0) - 2 * error, 0, None)      # 우연으로 볼 수 있는 만큼은 뺀다
-        if hit.sum() < 1e-6:
-            return start
-        share = cases / (cases + LEARN_PULL)
-        return start * (1 - share) + hit / hit.sum() * share
+    def fit(self, h, n, t, step):
+        """(평균 수익, 고친 효과, 처음 비중을 그대로 쓴 효과). 사례가 부족하면 None."""
+        known = [s for s in self.seen[h] if s[0] <= t]
+        cases = len(known) * min(1, step / n)
+        if len(known) < 10 or cases < 2:
+            return None
+        a, b = np.mean([s[1] for s in known], axis=0), np.mean([s[2] for s in known], axis=0)
+        w = np.array(WEIGHTS[h])
+        slope = max(0.0, w @ b / (w @ a @ w)) * cases / (cases + LEARN_PULL / 2)
+        pull = LEARN_PULL * np.eye(5) * np.trace(a) / 5
+        effect = np.linalg.solve(cases * a + pull, cases * b + pull @ (slope * w))
+        return float(np.mean([s[3] for s in known])), effect, slope * w
+
+
+def choose(fit, kind, h, groups):
+    """(줄 세우는 값, 예상 수익률 또는 None)"""
+    if fit is None:
+        return np.array(WEIGHTS[h]) @ groups, None
+    average, effect, plain = fit
+    if kind == "learned":
+        return effect @ groups, average + effect @ groups
+    return np.array(WEIGHTS[h]) @ groups, average + plain @ groups
 
 
 def backtest(m, fins, step=10):
-    """step거래일마다 같은 방법으로 골랐을 때의 실제 결과. 고친 비중과 처음 비중을 나란히 시험한다."""
+    """step거래일마다 같은 방법으로 골랐을 때의 실제 결과. 고친 식과 처음 비중을 나란히 시험한다."""
     learner = Learner()
-    blank = lambda: {"dates": [], "top": [], "market": [], "vol": [], "fwd": []}
+    blank = lambda: {"dates": [], "top": [], "market": [], "vol": [], "fwd": [], "pred": [], "real": []}
     out = {h: {"learned": blank(), "start": blank()} for h, _ in HORIZONS}
     for t in range(252, len(m.days) - 2, step):
         usable = [(h, n) for h, n in HORIZONS if t + 1 + n < len(m.days)]
@@ -362,23 +376,25 @@ def backtest(m, fins, step=10):
             continue
         liquid = m.liquid(t)
         for h, n in usable:
-            fwd = m.forward(t, n)
-            for kind, w in (("learned", learner.weights(h, n, t, step)), ("start", np.array(WEIGHTS[h]))):
-                best, o = np.flatnonzero(ok)[np.argsort(-(w @ groups)[ok])][:30], out[h][kind]
+            fwd, fit = m.forward(t, n), learner.fit(h, n, t, step)
+            for kind in ("learned", "start"):
+                order, pred = choose(fit, kind, h, groups)
+                best, o = np.flatnonzero(ok)[np.argsort(-order[ok])][:30], out[h][kind]
                 o["dates"].append(m.days[t])
                 o["top"].append(fwd[best[:5]].mean())
                 o["market"].append(fwd[liquid].mean())
                 o["vol"].append(vol[best])
                 o["fwd"].append(fwd[best])
+                if pred is not None:
+                    o["pred"].append(pred[best[:5]].mean())
+                    o["real"].append(fwd[best[:5]].mean())
             learner.add(h, t + 1 + n, groups, ok, fwd)
-    tests, weights, info = {}, {}, {}
+    tests, fits = {}, {}
     for h, n in HORIZONS:
         a, b = out[h]["learned"], out[h]["start"]
-        w = learner.weights(h, n, len(m.days) - 1, step)
-        better = bool(a["top"]) and np.mean(a["top"]) > np.mean(b["top"]) and not np.allclose(w, WEIGHTS[h])
-        tests[h], weights[h] = (a, w) if better else (b, np.array(WEIGHTS[h]))
-        info[h] = {"learned": bool(better), "start": round(float(np.mean(b["top"])) * 100, 1) if b["top"] else None}
-    return tests, weights, info
+        kind = "learned" if a["top"] and np.mean(a["top"]) > np.mean(b["top"]) else "start"
+        tests[h], fits[h] = out[h][kind], (learner.fit(h, n, len(m.days) - 1, step), kind)
+    return tests, fits
 
 
 def summarise(o):
@@ -388,6 +404,8 @@ def summarise(o):
     pct = lambda x: round(float(x) * 100, 1)
     return {"from": o["dates"][0], "to": o["dates"][-1], "n": len(top), "top": pct(top.mean()),
             "market": pct(market.mean()), "beat": round(float((top > market).mean()) * 100),
+            "pred": pct(np.mean(o["pred"])) if len(o["pred"]) >= 10 else None,
+            "real": pct(np.mean(o["real"])) if len(o["pred"]) >= 10 else None,
             "loss": round(float((top < 0).mean()) * 100)}
 
 
@@ -501,10 +519,11 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
         save_store(store, password, derive)
     fins = Financials(store["fin"])
 
-    tests, weights, info = backtest(m, fins)
+    tests, fits = backtest(m, fins)
     t = len(m.days) - 1
     ok, groups, vol = factors_at(m, fins, t)
-    scores = {h: weights[h] @ groups for h, _ in HORIZONS}
+    chosen = {h: choose(*fits[h], h, groups) for h, _ in HORIZONS}
+    scores = {h: c[0] for h, c in chosen.items()}
     latest = days[0][1]
     short = {h: [i for i in np.flatnonzero(ok)[np.argsort(-scores[h][ok])] if m.names[i] in latest][:12]
              for h, _ in HORIZONS}
@@ -538,25 +557,31 @@ def build(days, today, previous, issue_log, news, stocks_on, ask_ai, password, d
 
     horizons = []
     for h, n in HORIZONS:
-        picks = []
+        fit, kind = fits[h]
+        pred, picks = chosen[h][1], []
+        # 사건 1점의 효과: 처음 비중 전체 효과의 EVENT_WEIGHT만큼. 과거로 검증하지 못한 몫이라 작게 둔다
+        event_size = EVENT_WEIGHT * (fit[2].sum() if fit else 1)
         for i in short[h]:
             if i not in cands:
                 continue
             o = opinion.get(cands[i]["code"], {})
             event = o.get("short" if n <= 21 else "long", 0)
-            picks.append({**cands[i], "score": round((float(scores[h][i]) + EVENT_WEIGHT * event) * 100),
+            value = (float(pred[i]) if pred is not None else float(scores[h][i])) + event_size * event
+            picks.append({**cands[i], "value": value, "pred": round(value * 100, 1) if pred is not None else None,
                           "event": event, "reason": o.get("reason", ""), "risk": o.get("risk", ""),
                           "events": o.get("events") or cands[i]["events"][:2], "est": estimate(tests[h], vol[i])})
-        picks.sort(key=lambda x: -x["score"])
-        horizons.append({"key": h, "test": summarise(tests[h]), "learn": info[h],
-                         "weights": [round(float(w) * 100) for w in weights[h]], "picks": picks[:5]})
+        picks.sort(key=lambda x: -x.pop("value"))
+        effect = (fit[1] if kind == "learned" else fit[2]) if fit else None
+        horizons.append({"key": h, "test": summarise(tests[h]), "average": round(fit[0] * 100, 1) if fit else None,
+                         "effects": [round(float(e) * 100, 2) for e in effect] if fit else None, "picks": picks[:5]})
 
     base = m.days[t]
     records = grade(previous.get("records", []), m)
     # 오늘 종가에 살 수 있는 시점에 낸 예상만 기록한다
     if record and (not records or (date.fromisoformat(base) - date.fromisoformat(records[-1]["base"])).days >= 7):
-        records.append({"base": base, "picks": {x["key"]: [p["code"] for p in x["picks"]] for x in horizons}, "results": {}})
+        records.append({"base": base, "picks": {x["key"]: [p["code"] for p in x["picks"]] for x in horizons},
+                        "pred": {x["key"]: [p["pred"] for p in x["picks"]] for x in horizons}, "results": {}})
     if left or reports_left:
         warning = f"과거 자료를 아직 모으는 중이라 검증 기간이 짧습니다. 시세 {left}일치와 재무 보고서 {reports_left}회분이 남았습니다."
-    return {"status": None, "warning": warning, "collecting": bool(left or reports_left), "base": base, "passed": int(ok.sum()),
+    return {"status": None, "warning": warning, "version": VERSION, "collecting": bool(left or reports_left), "base": base, "passed": int(ok.sum()),
             "horizons": horizons, "records": records[-110:]}

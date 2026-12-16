@@ -512,7 +512,8 @@ def up_to_date(previous, now):
         return bool(previous["issues"])
     long = previous.get("longterm") or {}
     return (previous["base"] == previous_weekday(now.date()).isoformat()
-            and long.get("base") == previous["base"] and not long.get("collecting", True))
+            and long.get("base") == previous["base"] and not long.get("collecting", True)
+            and long.get("version") == longterm.VERSION)
 
 
 def main():
