@@ -7,6 +7,9 @@ on:
     - cron: "11 23 * * 0-4"   # 08:11 예비
     - cron: "37 4 * * 1-5"    # 13:37 전일 시세, 변동폭, 기간별 예상
     - cron: "41 5 * * 1-5"    # 14:41 예비
+  push:
+    branches: [main]
+    paths: ["collector/**", "docs/index.html", ".github/workflows/**"]
   workflow_dispatch:
     inputs:
       force:
@@ -23,45 +26,54 @@ concurrency:
   group: update
   cancel-in-progress: false
 
+# GitHub가 배정하는 서버 중 일부는 공공데이터포털에 접속하지 못한다.
+# 작업마다 새 서버가 배정되므로, 막히면 다음 작업에서 다시 시도한다.
 jobs:
-  update:
+  try1:
+    uses: ./.github/workflows/attempt.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets: inherit
+  try2:
+    needs: try1
+    if: needs.try1.outputs.blocked == 'true'
+    uses: ./.github/workflows/attempt.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets: inherit
+  try3:
+    needs: try2
+    if: needs.try2.outputs.blocked == 'true'
+    uses: ./.github/workflows/attempt.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets: inherit
+  try4:
+    needs: try3
+    if: needs.try3.outputs.blocked == 'true'
+    uses: ./.github/workflows/attempt.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets: inherit
+  try5:
+    needs: try4
+    if: needs.try4.outputs.blocked == 'true'
+    uses: ./.github/workflows/attempt.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets: inherit
+  try6:
+    needs: try5
+    if: needs.try5.outputs.blocked == 'true'
+    uses: ./.github/workflows/attempt.yml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets: inherit
+  blocked:
+    needs: try6
+    if: needs.try6.outputs.blocked == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -r requirements.txt
-      - name: 과거 시세 보관함 (비밀번호로 암호화됨)
-        uses: actions/cache@v4
-        with:
-          path: .cache
-          key: longterm-${{ github.run_id }}
-          restore-keys: longterm-
-      - name: 데이터 만들기
-        run: python collector/update.py
-        env:
-          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          DART_API_KEY: ${{ secrets.DART_API_KEY }}
-          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
-          FORCE: ${{ inputs.force }}
-      - name: 암호화된 데이터 저장
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data.enc.json
-          git diff --cached --quiet || (git commit -m "데이터 갱신" && git push)
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs
-      - id: deploy
-        uses: actions/deploy-pages@v4
+      - run: |
+          echo "::error::서버 6대가 모두 공공데이터포털이나 DART에 접속하지 못했습니다. 다음 자동 실행에서 다시 시도합니다."
+          exit 1

@@ -1,0 +1,82 @@
+name: 데이터 갱신 한 번 시도
+
+on:
+  workflow_call:
+    inputs:
+      force:
+        type: boolean
+        default: false
+    outputs:
+      blocked:
+        value: ${{ jobs.update.outputs.blocked }}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      blocked: ${{ steps.probe.outputs.blocked }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: 이 서버에서 정부 사이트에 접속되는지 확인
+        id: probe
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import socket, sys, time
+          def reachable(host):
+              for _ in range(2):
+                  try:
+                      socket.create_connection((host, 443), 10).close()
+                      return True
+                  except OSError as e:
+                      print(f"{host}: {type(e).__name__}", file=sys.stderr)
+                      time.sleep(2)
+              return False
+          ok = all([reachable("apis.data.go.kr"), reachable("opendart.fss.or.kr")])
+          print("blocked=" + ("false" if ok else "true"))
+          PY
+      - uses: actions/checkout@v4
+        if: steps.probe.outputs.blocked == 'false'
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        if: steps.probe.outputs.blocked == 'false'
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+        if: steps.probe.outputs.blocked == 'false'
+      - name: 과거 시세 보관함 (비밀번호로 암호화됨)
+        if: steps.probe.outputs.blocked == 'false'
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: longterm-${{ github.run_id }}
+          restore-keys: longterm-
+      - name: 데이터 만들기
+        if: steps.probe.outputs.blocked == 'false'
+        run: python collector/update.py
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+          FORCE: ${{ inputs.force }}
+      - name: 암호화된 데이터 저장
+        if: steps.probe.outputs.blocked == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data.enc.json
+          git diff --cached --quiet || (git commit -m "데이터 갱신" && git push)
+      - uses: actions/configure-pages@v5
+        if: steps.probe.outputs.blocked == 'false'
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.probe.outputs.blocked == 'false'
+        with:
+          path: docs
+      - id: deploy
+        if: steps.probe.outputs.blocked == 'false'
+        uses: actions/deploy-pages@v4
