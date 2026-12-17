@@ -24,7 +24,7 @@ jobs:
       again: ${{ steps.probe.outputs.blocked == 'true' || steps.make.outputs.more == 'true' }}
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}
     steps:
       - name: 이 서버에서 정부 사이트에 접속되는지 확인
         id: probe
@@ -104,6 +104,22 @@ jobs:
         if: steps.probe.outputs.blocked == 'false'
         with:
           path: docs
-      - id: deploy
+      # GitHub가 방금 올린 파일을 바로 찾지 못할 때가 있어, 실패하면 잠시 뒤 다시 게시한다
+      - name: 사이트 게시
+        id: deploy
         if: steps.probe.outputs.blocked == 'false'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 45
+      - name: 사이트 게시 (두 번째)
+        id: deploy2
+        if: steps.deploy.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.deploy2.outcome == 'failure'
+        run: sleep 120
+      - name: 사이트 게시 (세 번째)
+        id: deploy3
+        if: steps.deploy2.outcome == 'failure'
         uses: actions/deploy-pages@v4
