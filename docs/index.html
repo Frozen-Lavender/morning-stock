@@ -47,7 +47,9 @@ h3{font-size:16px;font-weight:700;margin:22px 0 4px}
 .pick-top{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .pick-name{font-size:18px;font-weight:700}
 .pick-name span{font-size:14px;font-weight:400;color:var(--mute);margin-left:6px}
-.pick-price{white-space:nowrap;font-size:15px}
+.pick-price{white-space:nowrap;font-size:15px;text-align:right}.pick-price small{display:block;font-size:13px;color:var(--mute)}
+.past{border-bottom:1px solid var(--line)}.past summary{padding:12px 0;cursor:pointer;font-weight:600}.past summary span{font-weight:400;color:var(--mute);margin-left:8px;font-size:14px}
+.past table{min-width:0;margin:0 0 14px}.past td{white-space:normal}.past td+td,.past th+th{text-align:right;white-space:nowrap}
 .pick p{margin-top:4px}
 .src{font-size:14px;margin-top:6px;color:var(--mute)}
 .score{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;color:var(--mute);margin-top:6px}
@@ -127,42 +129,65 @@ const day = s => new Date(s + "T00:00:00+09:00").toLocaleDateString("ko-KR", {ti
 const link = n => /^https?:\/\//.test(n.link) ? h("a", {href: n.link, target: "_blank", rel: "noopener noreferrer"}, n.title) : n.title;
 const sources = news => news.map(n => h("p", {class: "src"}, n.source + ": ", link(n)));
 
-function pickItem(x) {
+const shortDay = s => `${+s.slice(5, 7)}월 ${+s.slice(8, 10)}일`;
+const priceOn = (x, base) => h("div", {class: "pick-price"}, won(x.close),
+  h("small", {}, shortDay(base) + " 실제 ", h("span", {class: tone(x.fluc)}, sign(x.fluc) + "%")));
+function pickItem(x, base) {
   return h("li", {class: "pick"},
     h("div", {class: "pick-top"},
       h("div", {class: "pick-name"}, x.name, h("span", {}, `${x.market} ${x.code}`)),
-      h("div", {class: "pick-price"}, won(x.close) + " ", h("span", {class: tone(x.fluc)}, sign(x.fluc) + "%"))),
+      priceOn(x, base)),
     h("p", {}, x.reason),
     h("div", {class: "score"},
-      h("span", {}, "예상 등락률 ", h("b", {class: tone(x.pred)}, sign(x.pred, 1) + "%")),
+      h("span", {}, "오늘 예상 등락률 ", h("b", {class: tone(x.pred)}, sign(x.pred, 1) + "%")),
       h("span", {}, "뉴스 " + sign(x.newsPart, 1)),
       h("span", {}, "시세 " + sign(x.pricePart, 1))),
     sources(x.news));
 }
-function side(title, cls, sectors, picks) {
+function side(title, cls, sectors, picks, base) {
   return h("section", {},
     h("h2", {class: cls}, title),
     sectors.length > 0 && h("ul", {class: `sectors ${cls}-bg`, "aria-label": "업종"},
       sectors.map(s => h("li", {}, h("b", {}, s.name + " 업종"), s.reason))),
-    picks.length ? h("ol", {}, picks.map(pickItem)) : h("p", {class: "lead"}, "오늘은 조건에 맞는 종목이 없습니다."));
+    picks.length ? h("ol", {}, picks.map(x => pickItem(x, base))) : h("p", {class: "lead"}, "오늘은 조건에 맞는 종목이 없습니다."));
 }
-function learningNote(g) {
+function sizeNote(z) {
+  if (!z || !z.days) return null;
+  const f = z.factors, text = `호재 종목 ${f.good.toFixed(2)}배, 악재 종목 ${f.bad.toFixed(2)}배, 시세만 본 종목 ${f.price.toFixed(2)}배`;
+  return h("p", {class: "small mute", style: "margin-top:8px"}, z.active
+    ? `예상 크기도 보정하고 있습니다: ${text}. 보정 전 오차는 ${z.plain.toFixed(2)}%p, 보정 후는 ${z.sized.toFixed(2)}%p입니다.`
+    : z.days < z.trial ? `예상 크기가 과했는지 부족했는지도 재고 있습니다. 지금까지 ${z.days}거래일로 계산한 값은 ${text}이고, ${z.trial}거래일 동안 시험한 뒤 오차가 줄어들 때만 적용합니다.`
+                       : `예상 크기 보정(${text})은 오차를 줄이지 못해 적용하지 않고 있습니다. 매일 다시 시험합니다.`);
+}
+function pastDay(x, open) {
+  const part = (title, list) => list.map(v => h("tr", {}, h("td", {}, v.name), h("td", {}, title),
+    h("td", {class: tone(v.pred)}, sign(v.pred, 1) + "%"),
+    h("td", {class: v.actual == null ? "" : tone(v.actual)}, v.actual == null ? "거래 없음" : sign(v.actual, 1) + "%"),
+    h("td", {}, v.actual == null ? "" : sign(v.actual - v.pred, 1) + "%p")));
+  return h("details", {class: "past", open}, h("summary", {}, day(x.result.date),
+      h("span", {}, `상승 ${x.up.length}개 중 ${x.result.upHit}개, 하락 ${x.down.length}개 중 ${x.result.downHit}개 적중`)),
+    h("table", {}, h("thead", {}, h("tr", {}, ["종목", "방향", "예상", "실제", "실제 − 예상"].map(t => h("th", {scope: "col"}, t)))),
+      h("tbody", {}, part("상승", x.up), part("하락", x.down))),
+    x.result.mid != null && h("p", {class: "small mute", style: "margin-bottom:14px"}, `이날 전체 종목의 중간값은 ${sign(x.result.mid, 1)}%였습니다. 예상에는 시장 전체가 움직인 몫이 들어 있지 않습니다.`));
+}
+function learningNote(g, size) {
   if (!g) return h("p", {class: "lead"}, "예상과 실제의 차이가 쌓이면 계산 비중을 스스로 고칩니다.");
   const r = g.recent, gap = z => Math.round((1 - z.used / z.zero) * 100);
   const better = z => gap(z) > 0 ? `${gap(z)}% 작습니다` : gap(z) < 0 ? `${-gap(z)}% 큽니다` : "같습니다";
-  const w = g.weights, s = g.startWeights, names = ["뉴스 영향", "종가 위치", "5일 추세", "거래량"];
+  const w = g.weights, s = g.startWeights, names = ["호재", "악재", "종가 위치", "5일 추세", "거래량"];
   return h("div", {class: "test", style: "margin:14px 0 18px"},
     h("p", {}, h("b", {}, `최근 ${r.days}거래일 동안 예상은 실제와 평균 ${r.used.toFixed(2)}%p 차이 났습니다.`)),
     h("p", {}, `모든 종목이 0% 움직인다고 봤을 때의 오차(${r.zero.toFixed(2)}%p)보다 ${better(r)}. ` + (g.first ? `처음 ${g.first.days}거래일에는 ${better(g.first).replace("습니다", "았습니다").replace("큽니다", "컸습니다")}.` : "")),
     h("p", {class: "small mute"}, g.active
       ? "지금은 실제 결과로 고친 비중을 쓰고 있습니다. " + names.map((n, i) => `${n} ${s[i].toFixed(2)} → ${w[i].toFixed(2)}`).join(", ")
       : g.days < 20 ? `고친 비중은 20거래일 동안 시험한 뒤 처음 비중보다 나을 때만 씁니다. 지금까지 ${g.days}거래일을 시험했습니다.`
-                    : "고친 비중이 처음 비중보다 낫지 않아 처음 비중을 그대로 쓰고 있습니다. 매일 다시 시험합니다."));
+                    : "고친 비중이 처음 비중보다 낫지 않아 처음 비중을 그대로 쓰고 있습니다. 매일 다시 시험합니다."),
+    sizeNote(size));
 }
 function results(d) {
   const history = d.history;
   const done = history.filter(x => x.result).slice().reverse();
-  const box = h("section", {class: "results"}, h("h2", {}, "지난 예상은 얼마나 맞았나"), learningNote(d.learning));
+  const box = h("section", {class: "results"}, h("h2", {}, "지난 예상은 얼마나 맞았나"), learningNote(d.learning, d.size));
   const miss = x => { const a = [...x.up, ...x.down].filter(v => v.actual != null); return a.length ? (a.reduce((t, v) => t + Math.abs(v.pred - v.actual), 0) / a.length).toFixed(1) + "%p" : "없음"; };
   if (!done.length) { box.append(h("p", {class: "lead"}, "첫 결과는 다음 거래일 오후에 나옵니다.")); return box; }
   const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
@@ -181,13 +206,14 @@ function results(d) {
         h("td", {}, `${x.up.length}개 중 ${x.result.upHit}개`),
         h("td", {}, `${x.down.length}개 중 ${x.result.downHit}개`),
         h("td", {}, miss(x)),
-        h("td", {}, x.result.marketUp + "%")))))));
+        h("td", {}, x.result.marketUp + "%")))))),
+    h("h3", {}, "종목별 예상과 실제"), ...done.slice(0, 10).map((x, i) => pastDay(x, i === 0)));
   return box;
 }
 function forecastTab(d) {
   return [h("div", {class: "two"},
-    side("상승 예상", "up", d.forecast.industriesUp, d.forecast.up),
-    side("하락 예상", "down", d.forecast.industriesDown, d.forecast.down)), results(d)];
+    side("상승 예상", "up", d.forecast.industriesUp, d.forecast.up, d.forecastBase),
+    side("하락 예상", "down", d.forecast.industriesDown, d.forecast.down, d.forecastBase)), results(d)];
 }
 
 function rangeRows(list, scale) {
@@ -223,11 +249,11 @@ function newsTab(d) {
 }
 
 const PERIODS = {w1: "1주일 이내", m1: "1개월", m3: "3개월", m6: "6개월", y1: "1년"};
-function longItem(x, scale) {
+function longItem(x, scale, base) {
   const pos = v => Math.max(0, Math.min(100, 50 + v / scale * 50)), e = x.est, f = x.fin;
   return h("li", {class: "long"},
     h("div", {class: "pick-top"}, h("div", {class: "pick-name"}, x.name, h("span", {}, `${x.market} ${x.code}`)),
-      h("div", {class: "pick-price"}, won(x.close) + " ", h("span", {class: tone(x.fluc)}, sign(x.fluc) + "%"))),
+      priceOn(x, base)),
     h("div", {},
       x.pred != null && h("p", {class: "expect"}, "예상 수익률 ", h("b", {class: tone(x.pred)}, sign(x.pred, 1) + "%")),
       e && h("div", {class: "est"}, h("p", {}, "비슷한 종목들의 과거 수익은 중간값 ", h("b", {class: tone(e.mid)}, sign(e.mid, 1) + "%"), `, 손실이 난 비율은 ${e.loss}%였습니다.`),
@@ -263,7 +289,7 @@ function longTab(d) {
           t.pred != null && h("p", {}, `그때마다 계산한 예상 수익률은 평균 ${sign(t.pred, 1)}%, 실제는 ${sign(t.real, 1)}%였습니다.`),
           h("p", {class: "small mute"}, `${t.from}부터 ${t.to}까지 ${t.n}번 골라 본 결과이며, 기간이 서로 겹칩니다. 공시·뉴스 판단은 과거 검증에 들어 있지 않습니다.`))
         : h("p", {class: "lead"}, "과거 검증에 필요한 자료가 아직 부족합니다."),
-      z.picks.length ? h("ol", {}, z.picks.map(x => longItem(x, scale))) : h("p", {}, "안전 기준을 통과한 종목이 없습니다."),
+      z.picks.length ? h("ol", {}, z.picks.map(x => longItem(x, scale, lt.base))) : h("p", {}, "안전 기준을 통과한 종목이 없습니다."),
       z.effects && h("p", {class: "lead", style: "margin-top:16px"}, `예상 수익률은 같은 기간 평균 수익(${sign(z.average, 1)}%)에 기준별 효과를 더한 값입니다. 각 기준이 가장 높은 종목의 효과: ` + ["최근 낙폭", "주가 흐름", "수익성과 성장", "이익 대비 싼 가격", "안정성"].map((n, i) => `${n} ${sign(z.effects[i], 1)}%p`).join(", ") + "."),
       h("p", {class: "lead"}, done.length
         ? `이 사이트가 실제로 낸 ${name} 예상 ${done.length}번의 평균 수익은 ${sign(avg("top"), 1)}%, 같은 기간 시장 평균은 ${sign(avg("market"), 1)}%입니다.`

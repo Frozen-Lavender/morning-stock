@@ -322,7 +322,8 @@ class Tests(unittest.TestCase):
         """진짜 비중이 truth인 시장에서 매일 예상하고 채점하며 배우게 한다."""
         rng, model, day = np.random.default_rng(3), learn.new_model(), date(2026, 1, 1)
         for k in range(n):
-            x = np.c_[rng.integers(-3, 4, 200) * (rng.random(200) < .1), rng.uniform(-1, 1, (200, 3))]
+            n_ = rng.integers(-3, 4, 200) * (rng.random(200) < .1)
+            x = np.c_[np.maximum(n_, 0), np.minimum(n_, 0), rng.uniform(-1, 1, (200, 3))]
             y = x @ np.array(truth) + rng.normal(0, noise, 200) + rng.normal(0, 1)
             d = day + timedelta(days=k)
             learn.remember(model, d.isoformat(), {str(i): v.tolist() for i, v in enumerate(x)})
@@ -330,7 +331,7 @@ class Tests(unittest.TestCase):
         return model
 
     def test_learning_reduces_error(self):
-        truth = [1.5, -0.6, 0.9, 0.0]
+        truth = [1.5, 0.3, -0.6, 0.9, 0.0]
         m = self.simulate(truth)
         gap = lambda w: np.abs(np.array(w) - truth).sum()
         self.assertLess(gap(m["learned"]), gap(learn.START) / 3)
@@ -340,10 +341,50 @@ class Tests(unittest.TestCase):
         self.assertEqual((len(m["log"]), m["pending"]), (80, {}))
 
     def test_learning_stays_put_without_evidence(self):
-        self.assertFalse(learn.using_learned(self.simulate([1.5, -0.6, 0.9, 0.0], n=10)))     # 시험 기간이 짧다
+        self.assertFalse(learn.using_learned(self.simulate([1.5, 0.3, -0.6, 0.9, 0.0], n=10)))     # 시험 기간이 짧다
         m = learn.new_model()
         m["log"] = [{"date": "x", "start": 2.0, "learned": 2.1, "used": 2.0, "zero": 2.0}] * 30
         self.assertEqual(learn.weights(m), learn.START)                                      # 나아지지 않았다
+
+    @staticmethod
+    def picks_history(ratio, days, noise, seed=1):
+        rng = np.random.default_rng(seed)
+        row = lambda g, r, mid: {"group": g, "raw": r, "actual": float(r * ratio + mid + rng.normal(0, noise))}
+        out = []
+        for k in range(days):
+            mid = float(rng.normal(0, 1))
+            out.append({"target": f"2026-{k // 28 + 1:02d}-{k % 28 + 1:02d}", "result": {"mid": mid},
+                        "up": [row("good", 1.0, mid) for _ in range(5)], "down": [row("bad", -1.2, mid) for _ in range(5)]})
+        return out
+
+    def test_size_correction(self):
+        s = learn.sizes(self.picks_history(0.8, 100, 0.1))        # 1% 예상하면 늘 0.8%만 움직인 경우
+        self.assertTrue(s["active"])
+        self.assertAlmostEqual(s["factors"]["good"], 0.8, delta=0.05)
+        self.assertLess(s["sized"], s["plain"])
+        self.assertEqual(s["factors"]["price"], 1)
+        self.assertFalse(learn.sizes(self.picks_history(0.8, 9, 0.1))["active"])     # 시험 기간이 짧다
+        first = learn.sizes(self.picks_history(0.8, 1, 0))["factors"]["good"]
+        self.assertTrue(0.97 < first < 1)                                              # 하루 만에 크게 바뀌지 않는다
+        self.assertEqual(learn.sizes([])["days"], 0)
+
+    def test_old_records_are_converted(self):
+        old = {"A": (np.eye(4) * 7).tolist(), "b": [1, 2, 3, 4], "learned": [.6, .1, .2, .3], "log": [{"date": "x"}],
+               "pending": {"2026-12-18": {"1": [-2, .1, .2, .3]}}}
+        m = learn.migrate(old)
+        self.assertEqual((m["learned"], m["b"]), ([.6, .6, .1, .2, .3], [0, 0, 2, 3, 4]))
+        self.assertEqual(m["pending"]["2026-12-18"]["1"], [0, -2, .1, .2, .3])
+        self.assertEqual(m["log"], old["log"])
+        # 예전 형식의 오전 자료를 오후에 이어받아도 기록이 이어진다
+        a = run(date(2026, 12, 14), hour=8)
+        a["model"]["pending"] = {k: {c: [x[0] + x[1], *x[2:]] for c, x in v.items()} for k, v in a["model"]["pending"].items()}
+        a["model"].update(A=np.zeros((4, 4)).tolist(), b=[0.0] * 4, learned=[.6, .3, .3, .3])
+        for x in a["history"][-1]["up"] + a["history"][-1]["down"]:
+            del x["raw"], x["group"]
+        b = run(date(2026, 12, 14), a, hour=14)
+        self.assertTrue(all("raw" in x and "group" in x for x in b["history"][-1]["up"]))
+        c = run(date(2026, 12, 15), b, hour=14)
+        self.assertEqual((c["size"]["days"], len(c["model"]["log"])), (1, 1))
 
     @staticmethod
     def teach(effects, dates=100, noise=.1, seed=5):

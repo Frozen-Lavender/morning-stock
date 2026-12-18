@@ -40,6 +40,7 @@ MIN_MARKET_CAP = 100_000_000_000     # 예상 종목: 시가총액 1,000억 원 
 CANDIDATES = 300                     # 예상 종목 후보: 거래대금 상위 N개
 HISTORY_DAYS = 20                    # 평균 거래량 계산에 쓰는 거래일 수
 RANK_SIZE = 10
+VERSION = 2                          # 자료 형식을 바꾸면 올린다. 그러면 같은 날이어도 다시 만든다
 FEEDS = [
     ("매일경제 증권", "https://www.mk.co.kr/rss/50200011/"),
     ("매일경제 경제", "https://www.mk.co.kr/rss/30100041/"),
@@ -362,20 +363,24 @@ def price_signal(s, days):
     return [round(x, 3) for x in signals], round(ret5, 1), round(ratio, 1)
 
 
-def forecast(candidates, days, ai, weights):
+def forecast(candidates, days, ai, weights, size):
     """예상 등락률(%)을 계산해 상승·하락 5개씩 고른다. 학습용 입력값도 함께 돌려준다."""
     scored, samples = [], {}
     for s in candidates:
         signals, ret5, ratio = price_signal(s, days)
         hit = ai["stocks"].get(s["name"])
         impact = hit["impact"] if hit else 0
-        samples[s["code"]] = [impact, *signals]
-        news_part = impact * weights[0]
-        price_part = sum(a * b for a, b in zip(signals, weights[1:]))
+        samples[s["code"]] = x = learn.split([impact, *signals])
+        raw_news = x[0] * weights[0] + x[1] * weights[1]
+        raw_price = sum(a * b for a, b in zip(signals, weights[2:]))
+        group = learn.group(impact)
+        factor = size["factors"][group] if size["active"] else 1
+        news_part, price_part = raw_news * factor, raw_price * factor
         reason = hit["reason"] if hit else (
             f"관련 뉴스는 없습니다. 최근 5거래일 {ret5:+.1f}%, 거래량은 평소의 {ratio:.1f}배입니다.")
         scored.append({**pick(s), "impact": impact, "newsPart": round(news_part, 2), "pricePart": round(price_part, 2),
-                       "pred": round(news_part + price_part, 2), "reason": reason, "news": hit["news"] if hit else []})
+                       "pred": round(news_part + price_part, 2), "raw": round(raw_news + raw_price, 2), "group": group,
+                       "reason": reason, "news": hit["news"] if hit else []})
 
     def top(sign):
         ok = [x for x in scored if x["pred"] * sign > 0 and x["impact"] * sign >= 0]
@@ -393,11 +398,12 @@ def grade(history, days):
     by_day = {d.isoformat(): rows for d, rows in days}
     newest, kept = max(by_day), []
     for h in history:
-        if h.get("result") or h["target"] > newest:
+        if "mid" in (h.get("result") or {}) or h["target"] > newest:
             kept.append(h)
             continue
         rows = by_day.get(h["target"])
         if not rows:
+            kept += [h] if h.get("result") else []      # 이미 채점한 오래된 기록은 남긴다
             continue
         traded = [s["fluc"] for s in rows.values() if s["volume"] > 0]
         for side in ("up", "down"):
@@ -407,6 +413,7 @@ def grade(history, days):
             "date": h["target"],
             "upHit": sum(1 for x in h["up"] if (x["actual"] or 0) > 0),
             "downHit": sum(1 for x in h["down"] if (x["actual"] or 0) < 0),
+            "mid": round(sorted(traded)[len(traded) // 2], 2),
             "marketUp": round(sum(f > 0 for f in traded) / len(traded) * 100),
             "marketDown": round(sum(f < 0 for f in traded) / len(traded) * 100),
         }
@@ -442,9 +449,9 @@ def previous_weekday(d):
     return d
 
 
-def make_forecast(today, base, days, candidates, industry_names, news, warnings, weights):
+def make_forecast(today, base, days, candidates, industry_names, news, warnings, weights, size):
     ai = analyse(news, candidates, industry_names, today, base, warnings)
-    picks, samples = forecast(candidates, days, ai, weights)
+    picks, samples = forecast(candidates, days, ai, weights, size)
     return {"target": today.isoformat(), "forecastBase": base.isoformat(), "issues": ai["issues"],
             "headlines": [{k: n[k] for k in ("title", "link", "source")} for n in news[:12]],
             "forecast": picks, "notes": warnings}, samples
@@ -467,20 +474,28 @@ def build(now, previous=None, force=False):
     news_notes = []
     news = fetch_news(datetime(last.year, last.month, last.day, 15, 30, tzinfo=KST), news_notes)
 
-    history = grade(previous.get("history", []), days)
+    history = previous.get("history", [])
+    shown = {x["code"]: x for side in ("up", "down") for x in (previous.get("forecast") or {}).get(side, [])}
+    for h in history:            # 크기 보정이 생기기 전에 낸 예상에도 필요한 값을 채운다
+        if h["target"] == previous.get("target"):
+            for x in h["up"] + h["down"]:
+                if "raw" not in x and x["code"] in shown:
+                    x.update(raw=x["pred"], group=learn.group(shown[x["code"]]["impact"]))
+    history = grade(history, days)
+    size = learn.sizes(history)
     log = previous.get("issueLog", [])
-    model = learn.update(previous.get("model") or learn.new_model(), days)
+    model = learn.update(learn.migrate(previous.get("model") or learn.new_model()), days)
     if previous.get("target") == today.isoformat() and now.hour >= 9 and not force:
         # 장이 열린 뒤에는 아침에 낸 예상을 고치지 않는다
         fc = {k: previous[k] for k in ("target", "forecastBase", "issues", "headlines", "forecast", "notes", "late")}
     else:
         candidates = sorted((s for s in stocks if s["cap"] >= MIN_MARKET_CAP), key=lambda s: -s["value"])[:CANDIDATES]
         fc, samples = make_forecast(today, base, days, candidates, sorted({x["name"] for x in industries}) or INDUSTRIES,
-                                    news, news_notes, learn.weights(model))
+                                    news, news_notes, learn.weights(model), size)
         fc["late"] = now.hour >= 9
         if not fc["late"]:          # 장 시작 전에 낸 예상만 적중 기록에 넣는다
             learn.remember(model, today.isoformat(), samples)
-            slim = lambda xs: [{k: x[k] for k in ("code", "name", "pred")} for x in xs]
+            slim = lambda xs: [{k: x[k] for k in ("code", "name", "pred", "raw", "group")} for x in xs]
             history = [h for h in history if h["target"] != today.isoformat()]
             history.append({"target": today.isoformat(), "up": slim(fc["forecast"]["up"]), "down": slim(fc["forecast"]["down"])})
         log = [x for x in log if x["date"] != today.isoformat() and x["date"] >= (today - timedelta(days=60)).isoformat()]
@@ -501,8 +516,8 @@ def build(now, previous=None, force=False):
                            "stocks": [pick(x) for x in by_range(stocks, rev)[:RANK_SIZE]]}
     return {**fc, "base": base.isoformat(), "generated": now.isoformat(timespec="minutes"), "warnings": warnings,
             "wide": ranking(True), "narrow": ranking(False),
-            "history": history[-60:], "longterm": long, "issueLog": log,
-            "model": model, "learning": learn.report(model)}
+            "history": history[-120:], "longterm": long, "issueLog": log,
+            "model": model, "learning": learn.report(model), "size": size, "version": VERSION}
 
 
 def up_to_date(previous, now):
@@ -513,7 +528,7 @@ def up_to_date(previous, now):
     long = previous.get("longterm") or {}
     return (previous["base"] == previous_weekday(now.date()).isoformat()
             and long.get("base") == previous["base"] and not long.get("collecting", True)
-            and long.get("version") == longterm.VERSION)
+            and long.get("version") == longterm.VERSION and previous.get("version") == VERSION)
 
 
 def main():
